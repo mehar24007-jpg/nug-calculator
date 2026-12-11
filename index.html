@@ -4316,7 +4316,7 @@
     const SUPABASE_KEY = "sb_publishable_h2pPlx0RkEp1G2ahXcX_pA_l3gPY4dF";
     const STORAGE_KEY_LIB_UPDATED = "nug_calc_lib_updated";
     let sb = null, sbUser = null;
-    let syncing = false, syncAgain = false, syncTimer = null;
+    let syncing = false, syncAgain = false, syncTimer = null, forceFullPull = false;
     let lastSyncStatus = { text: "", cls: "" };
 
     function setSyncStatus(text, cls = "") {
@@ -4360,11 +4360,13 @@
       if (!navigator.onLine) { setSyncStatus("Offline — will upload when internet is back", "warn"); return; }
       if (syncing) { syncAgain = true; return; }
       syncing = true;
+      const fullPull = forceFullPull;
+      forceFullPull = false;
       setSyncStatus("Syncing with cloud…");
       try {
         await flushAutosave();
         await pushItems();
-        const pulled = await pullItems();
+        const pulled = await pullItems(fullPull);
         await syncLibrary();
         setSyncStatus("All saved to cloud ✓ " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), "ok");
         if (document.body.classList.contains("mode-home") || pulled) renderGallery();
@@ -4407,10 +4409,17 @@
       }
     }
 
-    async function pullItems() {
+    async function pullItems(full = false) {
       const key = "nug_calc_last_pull_" + sbUser.id;
-      let since = "1970-01-01T00:00:00.000Z";
-      try { since = localStorage.getItem(key) || since; } catch (_) {}
+      const EPOCH = "1970-01-01T00:00:00.000Z";
+      let since = EPOCH;
+      // Read the last-pull marker unless we want everything again (after login, Sync Now,
+      // or when this phone has no saved sets yet). Pulling everything is always safe:
+      // newer local copies are kept, so nothing is overwritten.
+      const localCount = (await db.history.toArray()).length;
+      if (!full && localCount > 0) {
+        try { since = localStorage.getItem(key) || EPOCH; } catch (_) {}
+      }
       let maxTs = since, changed = false, from = 0;
       const PAGE = 25;
       while (true) {
@@ -4530,7 +4539,7 @@
         sbUser = u;
         updateCloudUI();
         // Don't await Supabase calls inside this callback (it can deadlock) — defer them.
-        if (u && changed) setTimeout(cloudSync, 0);
+        if (u && changed) { forceFullPull = true; setTimeout(cloudSync, 0); }
         if (event === "PASSWORD_RECOVERY") {
           setTimeout(async () => {
             const pw = prompt("Enter a new password (at least 6 characters):");
@@ -4572,7 +4581,7 @@
         cloudMsg(error ? "Could not send: " + error.message : "Password reset email sent to " + email + ".");
       });
 
-      document.getElementById("btn-cloud-sync-now").addEventListener("click", () => cloudSync());
+      document.getElementById("btn-cloud-sync-now").addEventListener("click", () => { forceFullPull = true; cloudSync(); });
 
       document.getElementById("btn-cloud-logout").addEventListener("click", async () => {
         await cloudSync(); // upload anything pending first
